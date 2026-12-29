@@ -38,6 +38,7 @@ et de détection des événements de sécurité.
 | Wireshark | Analyse passive du trafic réseau |
 
 ## Architecture
+![Architecture ZTNA SecureFinance](docs/architecture.png)
 
 Le laboratoire comprend 12 services Docker et 7 réseaux.
 
