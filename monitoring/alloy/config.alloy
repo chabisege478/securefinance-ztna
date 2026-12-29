@@ -1,0 +1,64 @@
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+discovery.docker "containers" {
+  host = "tcp://docker-socket-proxy:2375"
+  refresh_interval = "10s"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(ztna-.*)"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "securefinance"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "tcp://docker-socket-proxy:2375"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+local.file_match "cowrie_events" {
+  path_targets = [
+    {
+      "__path__" = "/var/lib/cowrie/log/cowrie/cowrie.json",
+      "service"  = "cowrie",
+      "job"      = "securefinance",
+      "source"   = "honeypot",
+    },
+  ]
+}
+
+loki.source.file "cowrie_events" {
+  targets    = local.file_match.cowrie_events.targets
+  forward_to = [loki.write.local.receiver]
+}

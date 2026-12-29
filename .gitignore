@@ -1,0 +1,44 @@
+.env
+.env.*
+*.key
+*.pem
+*.bak
+
+# Secrets et variables d'environnement
+.env
+.env.*
+!.env.example
+
+# Certificats et clés privées
+/certs/
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+
+# Sauvegardes
+/backups/
+*.bak
+*.before-*
+*.context-valid
+*.dump
+
+# Journaux et captures réseau
+*.log
+*.pcap
+*.pcapng
+
+# Fichiers temporaires Python
+__pycache__/
+*.pyc
+
+# Fichiers temporaires
+*.tmp
+*.swp
+/:USERPROFILE*
+
+*.pyc
+*.tmp
+*.swp
+/:USERPROFILE*

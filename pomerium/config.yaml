@@ -1,0 +1,58 @@
+
+services: all
+
+authenticate_service_url: https://auth.securefinance.test
+
+idp_provider: oidc
+idp_provider_url: https://idp.securefinance.test:8443/realms/securefinance
+idp_client_id: pomerium
+
+certificate_file: /pomerium/certs/pomerium.crt
+certificate_key_file: /pomerium/certs/pomerium.key
+
+certificate_authority_file: /pomerium/ca/root-ca.crt
+
+log_level: info
+
+routes:
+
+  # Application commerciale
+  - from: https://crm.securefinance.test
+    to: http://crm:80
+    policy:
+      - allow:
+          or:
+            - claim/groups: Commercial
+            - claim/groups: Direction
+
+  # Application financière
+  - from: https://finance.securefinance.test
+    to: http://finance:80
+    policy:
+      - allow:
+          or:
+            - claim/groups: Finance
+            - claim/groups: Direction
+      - deny:
+          not:
+            - source_ip: 192.168.85.0/24
+
+  # Application ressources humaines
+  - from: https://rh.securefinance.test
+    to: http://rh:80
+    policy:
+      - allow:
+          or:
+            - claim/groups: RH
+            - claim/groups: Direction
+
+
+
+  - from: https://grafana.securefinance.test
+    to: http://grafana:3000
+    preserve_host_header: true
+    policy:
+      - allow:
+          or:
+            - claim/groups: Direction
+

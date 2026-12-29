@@ -1,0 +1,288 @@
+
+services:
+
+  # Application Ressources Humaines
+  rh:
+    security_opt:
+      - no-new-privileges:true
+    image: nginx:1.28-alpine
+    container_name: ztna-rh
+    volumes:
+      - ./apps/rh:/usr/share/nginx/html:ro
+    networks:
+      - apps-network
+    restart: unless-stopped
+
+  # Application Finance
+  finance:
+    security_opt:
+      - no-new-privileges:true
+    image: nginx:1.28-alpine
+    container_name: ztna-finance
+    volumes:
+      - ./apps/finance:/usr/share/nginx/html:ro
+    networks:
+      - apps-network
+    restart: unless-stopped
+
+  # Application Commerciale
+  crm:
+    security_opt:
+      - no-new-privileges:true
+    image: nginx:1.28-alpine
+    container_name: ztna-crm
+    volumes:
+      - ./apps/crm:/usr/share/nginx/html:ro
+    networks:
+      - apps-network
+    restart: unless-stopped
+
+  # Base de données PostgreSQL
+  postgres:
+    security_opt:
+      - no-new-privileges:true
+    image: postgres:17-alpine
+    container_name: ztna-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - database-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Fournisseur d'identité Keycloak
+  keycloak:
+    security_opt:
+      - no-new-privileges:true
+    image: quay.io/keycloak/keycloak:26.4
+    container_name: ztna-keycloak
+    command: start
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      KC_DB_USERNAME: ${POSTGRES_USER}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+
+      KC_HOSTNAME: https://idp.securefinance.test:8443
+      KC_HOSTNAME_STRICT: "true"
+
+      KC_HTTP_ENABLED: "false"
+      KC_HTTPS_PORT: "8443"
+      KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/conf/tls/keycloak.crt
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/conf/tls/keycloak.key
+
+      KC_SPI_EVENTS_LISTENER__JBOSS_LOGGING__SUCCESS_LEVEL: "info"
+      KC_SPI_EVENTS_LISTENER__JBOSS_LOGGING__ERROR_LEVEL: "warn"
+
+    ports:
+      - "192.168.85.10:8443:8443"
+    volumes:
+      - ./certs/keycloak/keycloak.crt:/opt/keycloak/conf/tls/keycloak.crt:ro
+      - ./certs/keycloak/keycloak.key:/opt/keycloak/conf/tls/keycloak.key:ro
+    networks:
+      - identity-network
+      - database-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Passerelle Zero Trust Network Access
+  pomerium:
+    security_opt:
+      - no-new-privileges:true
+    image: pomerium/pomerium@sha256:640d7a664424f34827b88309800043fa2cb16c3c5839ced7cb30a55ce2bf01b7
+    container_name: ztna-pomerium
+    environment:
+      IDP_CLIENT_SECRET: ${POMERIUM_CLIENT_SECRET}
+      SHARED_SECRET: ${POMERIUM_SHARED_SECRET}
+      COOKIE_SECRET: ${POMERIUM_COOKIE_SECRET}
+    ports:
+      - "192.168.85.10:443:443"
+    volumes:
+      - ./pomerium/config.yaml:/pomerium/config.yaml:ro
+      - ./certs/pomerium:/pomerium/certs:ro
+      - ./certs/ca/root-ca.crt:/pomerium/ca/root-ca.crt:ro
+    extra_hosts:
+      - "idp.securefinance.test:192.168.85.10"
+    networks:
+      - identity-network
+      - apps-network
+    depends_on:
+      - keycloak
+      - crm
+      - finance
+      - rh
+    restart: unless-stopped
+
+  loki:
+    security_opt:
+      - no-new-privileges:true
+    image: grafana/loki:3.5.1
+    container_name: ztna-loki
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./monitoring/loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki-data:/loki
+    networks:
+      - monitoring-network
+    restart: unless-stopped
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy@sha256:2cfd6b651b35e7721f16a1c7920e2892ba1d24f534c66395881e3777b6335774
+    container_name: ztna-docker-socket-proxy
+    environment:
+      CONTAINERS: "1"
+      NETWORKS: "1"
+      EVENTS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - socket-proxy-network
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    restart: unless-stopped
+
+  alloy:
+    security_opt:
+      - no-new-privileges:true
+    image: grafana/alloy:v1.9.2
+    container_name: ztna-alloy
+    command:
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+      - cowrie-data:/var/lib/cowrie:ro
+    networks:
+      - monitoring-network
+      - socket-proxy-network
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+
+  grafana:
+    security_opt:
+      - no-new-privileges:true
+    image: grafana/grafana:12.0.2
+    container_name: ztna-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SERVER_ROOT_URL: https://grafana.securefinance.test
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - monitoring-network
+      - apps-network
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  cowrie:
+    volumes:
+      - cowrie-config:/cowrie/cowrie-git/etc
+      - cowrie-data:/cowrie/cowrie-git/var
+    image: cowrie/cowrie@sha256:fc0be12a90824fbda8d0b943a1402f23f75c001371b71b4021d7eef5fdbdddb6
+    container_name: ztna-cowrie
+    networks:
+      - honeypot-network
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 100
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  web-honeypot:
+    image: nginx:1.28-alpine
+    container_name: ztna-web-honeypot
+    entrypoint: ["nginx"]
+    command: ["-g", "daemon off;", "-c", "/etc/nginx/honeypot.conf"]
+    user: "101:101"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./honeypot/web/nginx.conf:/etc/nginx/honeypot.conf:ro
+    networks:
+      - web-honeypot-network
+
+# Segmentation des réseaux Docker
+networks:
+  socket-proxy-network:
+    driver: bridge
+    internal: true
+
+  apps-network:
+    driver: bridge
+    internal: true
+
+  identity-network:
+    driver: bridge
+
+  database-network:
+    driver: bridge
+    internal: true
+
+  monitoring-network:
+    driver: bridge
+    internal: true
+
+  honeypot-network:
+    driver: bridge
+    internal: true
+
+  web-honeypot-network:
+    driver: bridge
+    internal: true
+
+# Stockage persistant
+volumes:
+
+  postgres-data:
+  loki-data:
+  alloy-data:
+  grafana-data:
+  cowrie-config:
+  cowrie-data:
